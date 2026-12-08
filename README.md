@@ -173,13 +173,68 @@ python3 -m anon_station write --state "$STATE" \
 
 如果另一个请求已在文件锁内先占了唯一格，这里会返回 `FULL_AT_FIRST_SEGMENT`；此前的凭单不是席位。
 
+## 截止复核席（送件期限异议）
+
+复核席与网关流程相互独立，解决“快关门时送到的匿名图稿，哪一件有资格进入截止复核”。
+
+```bash
+python3 deadline_review_demo.py
+```
+
+该演示全部通过真实子进程执行，固定时钟（`ANON_STATION_NOW`），含 43 项断言，覆盖：
+正常接续基线、甲案（截止前全到、次日组合）、R2 封存追认、乙案（截止前只到一半）、
+未授权旁观者、只挪动最后一段到柜时刻的控制对照，以及 Git 旁树核验。
+
+### 席位与证据边界
+
+- **独立密钥**：复核席使用 `review.key`，网关领位条（ticket）与复核委托（commission）互不通用；伪造的同格式 token 返回 `INVALID_TOKEN`。
+- **独立掌握规则**：`review-notice` 发布截止时刻、停柜（断线）窗口和获准提异议的窗口，公告带 HMAC；异议只能在窗口内由该单 ticket 持有人立案。
+- **案内委托**：`review-commission` 绑定且仅绑定一个 `rid`；对没有立案异议的 rid 发委托返回 `REVIEW_UNAUTHORIZED`（退出码 9）；A 案委托读不到 B 案任何字段。
+- **脱敏证据包**：`review-bundle` 只含委托的这一案；图稿正文不出现（仅 sha256），无线路名/出口名（仅路由指纹），相邻人的候领格不出现。
+- **四级时序**：占格（`slot_occupancy`）、逐段到柜（`segment_arrivals`）、新线衔接（`line_handoffs`）、最终交齐（`completion`）与次日签字（`final_signoff`）严格分开；**签字时间从不代替到柜时间**。
+
+### 封存点与 Git 旁树
+
+`review-seal` 生成只含哈希与时序的封存清单（HMAC 签名），并把同一份脱敏清单
+提交到该案专属的 bare 仓库旁树 `refs/cases/<rid>/seal`（位于 `<state>/review/evidence.git`）。
+同案多次封存沿该 ref 追加，blob 可重新取出与本地封存文件双向核验。旁树里没有图稿明文或路由。
+
+### 规则引擎（`review-decide`）
+
+| 规则 | 适用事实 | 结论 |
+| --- | --- | --- |
+| `R1_REALTIME_COMPLETE` | 实时到段日志证明全部段在截止前到柜；次日才组合/签收不改变该事实 | 受理 |
+| `R2_SEALED_RETROACTIVE` | 实时日志复联后才补登（带 `reregistered_after_outage` 标记），而停柜窗口内的有效封存点证明截止前已成完整件 | 受理 |
+| 无规则 | 截止时只到一半；封存点不能造出缺段 | 拒绝 |
+| 无规则 | 某段真实到柜晚于截止且无补登标记；旧封存点不能把到柜时刻往回改 | 拒绝 |
+
+### 柜面还原
+
+`review-restore` 仅对已获受理（granted）的案件生效，把原单还原回原格的 `complete` 席位；
+重复执行幂等，不产生第二件或第二格。被拒案件还原返回 `REVIEW_RULE_CONFLICT`（退出码 10）。
+最终 `deliver` 的交付回条新增 `review_admission` 字段，载明受理依据与决定 HMAC。
+
+复核命令一览：
+
+```bash
+python3 -m anon_station review-notice     # 发布截止/停柜/异议窗口公告
+python3 -m anon_station review-object     # ticket 持有人在窗口内立案
+python3 -m anon_station review-seal       # 在馆封存点 + Git 旁树
+python3 -m anon_station review-commission # 发案内委托（单一 rid）
+python3 -m anon_station review-bundle     # 脱敏证据包
+python3 -m anon_station review-timeline   # 四级时序
+python3 -m anon_station review-decide     # 规则引擎出受理/拒绝结论（幂等）
+python3 -m anon_station review-restore    # 幂等还原柜面席位
+```
+
 ## 测试
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-测试全部使用临时目录，并包含真实子进程并发争抢单格的用例。
+测试全部使用临时目录，并包含真实子进程并发争抢单格的用例；`tests/test_review.py`
+覆盖 R1/R2、半件拒绝、封存点冲突、委托越权、脱敏与 Git 旁树。
 
 ## 文件
 
@@ -188,9 +243,11 @@ anon_station/
 ├── cli.py          # argparse JSON/人类可读命令层
 ├── channels.py     # 本地模拟通道往返见证与核对
 ├── service.py      # 预约、迁移、幂等写段、交付、清格、TTL
+├── review.py       # 复核席：公告、封存点、Git 旁树、案内委托、R1/R2 规则、幂等还原
 ├── store.py        # 文件锁、原子 JSON、本地状态初始化
 ├── security.py     # HMAC token、指纹、0600 私钥/领位条
 └── errors.py
 demo.py             # 题目情景的端到端断言演示
-tests/              # unittest 行为与并发测试
+deadline_review_demo.py  # 截止复核异议的端到端断言演示（甲/乙/旁观者/控制对照）
+tests/              # unittest 行为、并发与复核席测试
 ```

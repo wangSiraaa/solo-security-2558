@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
-from . import __version__, service
+from . import __version__, review, service
 from .channels import perform_roundtrip
 from .errors import StationError, ValidationError
 from .store import Store
@@ -120,6 +120,55 @@ def build_parser():
 
     reap = sub.add_parser("reap", help="release reservations/half items past their explicit TTL")
     _add_state(reap)
+
+    # ------------------------------------------------------------------
+    # Independent deadline-review seat
+    # ------------------------------------------------------------------
+    notice = sub.add_parser("review-notice", help="publish the deadline/closure/objection notice")
+    _add_state(notice)
+    notice.add_argument("--deadline-at", dest="deadline_at", type=int, required=True)
+    notice.add_argument("--outage-starts-at", dest="outage_starts_at", type=int, required=True)
+    notice.add_argument("--outage-ends-at", dest="outage_ends_at", type=int, required=True)
+    notice.add_argument("--objection-opens-at", dest="objection_opens_at", type=int, required=True)
+    notice.add_argument("--objection-closes-at", dest="objection_closes_at", type=int, required=True)
+    notice.add_argument("--basis", default="Deadline rule and on-site closure notice.")
+
+    object_to = sub.add_parser("review-object", help="ticket holder files an objection for one case")
+    _add_state(object_to)
+    object_to.add_argument("--ticket")
+    object_to.add_argument("--ticket-file", dest="ticket_file")
+    object_to.add_argument("--summary", default="Deadline objection.")
+
+    seal = sub.add_parser("review-seal", help="take an in-house redacted checkpoint + git side-tree pin")
+    _add_state(seal)
+    seal.add_argument("--rid", required=True)
+    seal.add_argument("--label")
+
+    commission = sub.add_parser("review-commission", help="issue a single-case review commission")
+    _add_state(commission)
+    commission.add_argument("--rid", required=True)
+    commission.add_argument("--scope-note", dest="scope_note")
+    commission.add_argument("--out")
+
+    bundle = sub.add_parser("review-bundle", help="assemble the redacted evidence bundle for one case")
+    _add_state(bundle)
+    bundle.add_argument("--commission")
+    bundle.add_argument("--commission-file", dest="commission_file")
+
+    timeline = sub.add_parser("review-timeline", help="show the four-phase arrival timeline for one case")
+    _add_state(timeline)
+    timeline.add_argument("--commission")
+    timeline.add_argument("--commission-file", dest="commission_file")
+
+    decide = sub.add_parser("review-decide", help="apply the deadline evidence rules to one case")
+    _add_state(decide)
+    decide.add_argument("--commission")
+    decide.add_argument("--commission-file", dest="commission_file")
+
+    restore = sub.add_parser("review-restore", help="idempotently restore a granted case's cabinet seat")
+    _add_state(restore)
+    restore.add_argument("--commission")
+    restore.add_argument("--commission-file", dest="commission_file")
 
     for name in ("inspect", "status"):
         inspect = sub.add_parser(name, help="inspect slots and orders")
@@ -244,6 +293,53 @@ def main(argv: list[str] | None = None) -> int:
             result = service.clear_slot(store, args.slot, args.operator)
         elif args.command == "reap":
             result = service.reap_now(store)
+        elif args.command == "review-notice":
+            result = review.publish_notice(
+                store,
+                deadline_at=args.deadline_at,
+                outage_starts_at=args.outage_starts_at,
+                outage_ends_at=args.outage_ends_at,
+                objection_opens_at=args.objection_opens_at,
+                objection_closes_at=args.objection_closes_at,
+                basis_text=args.basis,
+            )
+        elif args.command == "review-object":
+            creds = _resolve_credentials(args)
+            if not creds["ticket"]:
+                raise ValidationError("the order holder's ticket is required to file an objection")
+            result = review.file_objection(store, creds["ticket"], args.summary)
+        elif args.command == "review-seal":
+            result = review.seal_checkpoint(store, args.rid, args.label)
+        elif args.command == "review-commission":
+            result = review.issue_commission(store, args.rid, args.scope_note)
+            if args.out:
+                from .security import write_private_json
+
+                write_private_json(
+                    args.out,
+                    {
+                        "schema": "review-commission-file/1",
+                        "rid": result["rid"],
+                        "commission": result["commission"],
+                        "scope": result["scope"],
+                        "note": "valid for this one case only",
+                    },
+                )
+                result["commission_path"] = args.out
+        elif args.command in {"review-bundle", "review-timeline", "review-decide", "review-restore"}:
+            commission = args.commission
+            if args.commission_file:
+                commission, _ = _bearer_from_file(args.commission_file, "commission")
+            if not commission:
+                raise ValidationError("a case-scoped review commission is required")
+            if args.command == "review-bundle":
+                result = review.build_case_bundle(store, commission)
+            elif args.command == "review-timeline":
+                result = review.case_timeline(store, commission)
+            elif args.command == "review-decide":
+                result = review.decide_case(store, commission)
+            else:
+                result = review.restore_seat(store, commission)
         elif args.command in {"inspect", "status"}:
             result = service.inspect_cabinet(store, args.slot)
             if args.json:

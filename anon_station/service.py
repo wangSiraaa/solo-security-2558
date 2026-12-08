@@ -811,6 +811,18 @@ def deliver_item(
         ]
         assembled = "".join(segments)
         digest = sha256_hex(assembled)
+        review_block = order.get("review") or {}
+        review_admission = None
+        if review_block.get("decision"):
+            decision = review_block["decision"]
+            review_admission = {
+                "admissible": decision.get("admissible"),
+                "applied_rule": decision.get("applied_rule"),
+                "decided_at": decision.get("decided_at"),
+                "decided_iso": decision.get("decided_iso"),
+                "decision_hmac": decision.get("decision_hmac"),
+                "restored_at": review_block.get("restored_at"),
+            }
         artifact = {
             "schema": "anon-station-delivery/1",
             "rid": rid,
@@ -821,6 +833,7 @@ def deliver_item(
             "assembled": assembled,
             "sha256": digest,
             "signoff": {"text": signoff.strip(), "at": ts, "time": iso(ts)},
+            "review_admission": review_admission,
         }
         json_path = store.deliveries_dir / f"{rid}.json"
         text_path = store.deliveries_dir / f"{rid}.txt"

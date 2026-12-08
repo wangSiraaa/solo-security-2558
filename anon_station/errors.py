@@ -72,3 +72,17 @@ class ChannelBindingError(StationError):
 class StateError(StationError):
     code = "STATE_ERROR"
     exit_code = 8
+
+
+class ReviewAuthError(StationError):
+    """The reviewer/party lacks standing for this particular case."""
+
+    code = "REVIEW_UNAUTHORIZED"
+    exit_code = 9
+
+
+class ReviewRuleError(StationError):
+    """The evidence rules or the review-seat state machine rejects the action."""
+
+    code = "REVIEW_RULE_CONFLICT"
+    exit_code = 10
